@@ -1,0 +1,45 @@
+name: Windows release
+on:
+  push:
+    branches: [main]
+    paths: [version.txt]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  package:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build and verify
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((Get-Content version.txt -Raw).Trim() -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Invalid version' }
+          python -m pip install ziglang==0.13.0
+          python -m pip download --only-binary=:all: -r requirements.txt -d wheels
+          python -m ziglang cc -target x86_64-windows-gnu -municode "-Wl,--subsystem,windows" -Os -s start.c -o Meridian.exe
+          python package.py . "$env:GITHUB_REPOSITORY"
+          if ($LASTEXITCODE) { throw 'Packaging failed' }
+          python -m zipfile -e Meridian-Windows-x64.zip check
+          cd check
+          $env:QT_QUICK_BACKEND = 'software'
+          Copy-Item ..\test_world.py .
+          .\runtime\python.exe -m unittest test_world
+          if ($LASTEXITCODE) { throw 'Geometry tests failed' }
+          .\runtime\python.exe main.py --test
+          if ($LASTEXITCODE) { throw 'Qt smoke test failed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Meridian
+          path: Meridian-Windows-x64.zip
+      - name: Publish
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = (Get-Content version.txt -Raw).Trim()
+          gh release create "$tag" Meridian-Windows-x64.zip game.zip --target "$env:GITHUB_SHA" --title "Meridian $tag · Windows x64" --notes-file RELEASE.md
